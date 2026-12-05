@@ -84,18 +84,28 @@ async function runCut(image, label){
   const t0 = performance.now();
   const out = await remover(image);
   log(label + ' cut-out inference: ' + ((performance.now()-t0)/1000).toFixed(1) + ' s');
-  const img = Array.isArray(out) ? out[0] : out;
+  const segs = Array.isArray(out) ? out : [out];
+  let chosen = segs.find(s => /foreground/i.test(s.label || '')) ||
+               segs.find(s => !/background/i.test(s.label || '')) || segs[0];
+  log('cut-out mask used: ' + (chosen.label || 'mask') + ' (' + segs.length + ' mask(s) returned)');
+  const mask = chosen.mask;
+  const src = (image && image.data) ? image : await RawImage.fromURL(image);
   const canvas = document.getElementById('cutout');
-  canvas.width = img.width; canvas.height = img.height;
+  canvas.width = src.width; canvas.height = src.height;
   const ctx = canvas.getContext('2d');
-  const rgba = new Uint8ClampedArray(img.width * img.height * 4);
-  const d = img.data;
-  const channels = img.channels || 4;
-  for (let i = 0; i < img.width * img.height; ++i){
-    rgba[i*4] = d[i*channels]; rgba[i*4+1] = d[i*channels+1]; rgba[i*4+2] = d[i*channels+2];
-    rgba[i*4+3] = channels === 4 ? d[i*channels+3] : 255;
+  const rgba = new Uint8ClampedArray(src.width * src.height * 4);
+  const sd = src.data, sc = src.channels || 3, md = mask.data;
+  const mw = mask.width, mh = mask.height;
+  for (let y = 0; y < src.height; ++y){
+    for (let x = 0; x < src.width; ++x){
+      const i = y * src.width + x;
+      const mx = Math.min(mw - 1, Math.floor(x * mw / src.width));
+      const my = Math.min(mh - 1, Math.floor(y * mh / src.height));
+      rgba[i*4] = sd[i*sc]; rgba[i*4+1] = sd[i*sc+1]; rgba[i*4+2] = sd[i*sc+2];
+      rgba[i*4+3] = md[my * mw + mx];
+    }
   }
-  ctx.putImageData(new ImageData(rgba, img.width, img.height), 0, 0);
+  ctx.putImageData(new ImageData(rgba, src.width, src.height), 0, 0);
 }
 
 async function main(){
@@ -131,11 +141,11 @@ async function main(){
   statusEl.textContent = 'downloading + loading model 2 of 2 (cut-out)...';
   t0 = performance.now();
   try {
-    remover = await makePipeline('background-removal', CUT_MODEL, backend);
+    remover = await makePipeline('image-segmentation', CUT_MODEL, backend);
   } catch (e) {
     if (backend !== 'wasm'){
       log('webgpu cut-out load failed (' + e.message + '); falling back to wasm for model 2');
-      remover = await makePipeline('background-removal', CUT_MODEL, 'wasm');
+      remover = await makePipeline('image-segmentation', CUT_MODEL, 'wasm');
     } else { throw e; }
   }
   log('MODEL 2 load (cut-out, download + init): ' + ((performance.now()-t0)/1000).toFixed(1) + ' s');
